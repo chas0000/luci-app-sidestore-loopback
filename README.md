@@ -26,7 +26,7 @@ OpenWrt **25.12**（apk 包管理）的 LAN 回环 LuCI 插件：把 LAN 设备�
 ## 安装（OpenWrt 25.12）
 
 ```sh
-apk add --allow-untrusted /tmp/luci-app-sidestore-loopback-2.3.6-r4.apk
+apk add --allow-untrusted /tmp/luci-app-sidestore-loopback-2.3.6-r5.apk
 ```
 
 自编译包没有签名，必须带 `--allow-untrusted`。装完刷新 LuCI，在「服务 → LAN 回环」里填写实际 LAN 接口和网段。
