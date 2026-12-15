@@ -11,11 +11,22 @@ OpenWrt **25.12**（apk 包管理）的 LAN 回环 LuCI 插件：把 LAN 设备�
 - 显示命中包数、流量及最近访问日志时间。
 - 提供运行日志和可选、限速的访问日志，支持 IP / 协议筛选。
 - SideStore：`Connection Config` 关闭 `Use Local VPN`，`Device IP` 填 `10.7.0.1`，连上 Wi-Fi 即可手动刷新。Reloc 等依赖 `10.7.0.1` 本机回环的工具同理。
+- 可选「上游网段」：当本路由还有一层上层路由（如 WAN 接在 192.168.1.0/24 下）时，把上游网段的请求也一并反射。
+
+## 跨一层路由（上游网段）
+
+本路由 WAN 口接在上级路由的 LAN 里（例如 WAN = 192.168.1.90，上级 = 192.168.1.1），要让上级网段的设备也能用回环，需要三件事：
+
+1. **上级路由**加一条静态路由：`10.7.0.1/32 → 192.168.1.90`（否则上级会把包按默认路由扔到公网）。
+2. **本插件**填写「上游接口」`wan` 和「上游网段」`192.168.1.0/24`。插件会多生成一条 `iifname wan ip saddr 192.168.1.0/24 ip daddr 10.7.0.1` 的反射规则。
+3. 插件自动在 fw4 里维护一条 `sidestore_reflect` 规则（`src wan`、`src_ip 10.7.0.1`、`dest_ip <上游网段>`、`ACCEPT`），放行反射后从 WAN 口 hairpin 出去的报文——swap 之后源地址变成 `10.7.0.1`，`forward_wan` 里按原网段匹配的规则接不住。
+
+停用插件时，这条防火墙规则会一起删除。
 
 ## 安装（OpenWrt 25.12）
 
 ```sh
-apk add --allow-untrusted /tmp/luci-app-sidestore-loopback-2.3.6-r1.apk
+apk add --allow-untrusted /tmp/luci-app-sidestore-loopback-2.3.6-r3.apk
 ```
 
 自编译包没有签名，必须带 `--allow-untrusted`。装完刷新 LuCI，在「服务 → LAN 回环」里填写实际 LAN 接口和网段。

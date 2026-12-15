@@ -17,6 +17,8 @@ return view.extend({
   o=s.option(form.Value,'target_ip','目标地址');o.datatype='ip4addr';o.rmempty=false;
   o=s.option(form.Value,'lan_iface','LAN 接口');o.rmempty=false;
   o=s.option(form.Value,'lan_cidr','LAN 网段');o.datatype='cidr4';o.rmempty=false;
+  o=s.option(form.Value,'upstream_iface','上游接口');o.rmempty=true;o.placeholder='wan';o.description='可选。上层路由来的流量从这个接口进入（通常是 wan），留空则只处理 LAN 网段。';
+  o=s.option(form.Value,'upstream_cidr','上游网段');o.datatype='cidr4';o.rmempty=true;o.placeholder='192.168.1.0/24';o.description='可选，需与上游接口同时填写；上层路由要把目标地址指到本机 WAN 口。';
   o=s.option(form.Flag,'access_log','记录访问');o.rmempty=false;o.default='0';
   o.description='限速记录，最多每秒 5 条。';
   var nums=['读取中','—','—','—'].map(function(v){return E('div',{'class':'lb-num'},v);});
@@ -57,8 +59,9 @@ return view.extend({
     var text=r[0].stdout||'';
     var running=/^state=running$/m.test(text),enabled=/^enabled=1$/m.test(text);
     nums[0].textContent=running?(enabled?'运行中':'规则存在 / 配置停用'):(enabled?'已启用 / 未运行':'已停用');
-    var c=text.match(/counter packets (\d+) bytes (\d+)/);nums[1].textContent=c?c[1]+' 包':'0 包';
-    var bytes=c?Number(c[2]):0;nums[2].textContent=bytes>=1048576?(bytes/1048576).toFixed(1)+' MB':bytes>=1024?(bytes/1024).toFixed(1)+' KB':bytes+' B';
+    var cs=text.match(/counter packets (\d+) bytes (\d+)/g)||[],packets=0,bytes=0;
+    cs.forEach(function(x){var m=x.match(/counter packets (\d+) bytes (\d+)/);packets+=Number(m[1]);bytes+=Number(m[2]);});
+    nums[1].textContent=packets+' 包';nums[2].textContent=bytes>=1048576?(bytes/1048576).toFixed(1)+' MB':bytes>=1024?(bytes/1024).toFixed(1)+' KB':bytes+' B';
     lines=(r[1].stdout||'').split('\n').filter(Boolean);
     var recent=lines.filter(function(l){return l.indexOf('lan-loopback:')>=0;}).pop();var t=recent&&recent.match(/\b\d{2}:\d{2}:\d{2}\b/);nums[3].textContent=recent?logTime(recent):'—';
     last.textContent='最近读取 '+new Date().toLocaleTimeString()+' · 每 5 秒更新，访问日志可能稍有延迟';error.textContent='';draw();

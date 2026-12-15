@@ -7,6 +7,7 @@ cleanup() {
  if nft list table ip "$TABLE" >/dev/null 2>&1; then
   nft delete table ip "$TABLE" || { log '清理规则失败'; return 1; }
  fi
+ remove_fw_rule
  return 0
 }
 load_settings() {
@@ -16,21 +17,67 @@ load_settings() {
  config_get target settings target_ip 10.7.0.1
  config_get iface settings lan_iface br-lan
  config_get subnet settings lan_cidr 192.168.100.0/24
+ config_get uiface settings upstream_iface ''
+ config_get usubnet settings upstream_cidr ''
 }
 valid_ip() {
  [ -n "$1" ] || return 1
  case "$1" in *[!0-9.]*) return 1;; esac
  echo "$1" | awk -F. 'NF!=4 {exit 1} {for(i=1;i<=4;i++) if($i!~/^[0-9]+$/ || length($i)>3 || $i+0>255) exit 1}'
 }
-validate() {
- valid_ip "$target" || return 1
- case "$iface" in ''|*[!a-zA-Z0-9_.:-]*) return 1;; esac
- case "$subnet" in */*) base=${subnet%/*}; bits=${subnet##*/};; *) base=$subnet; bits=32;; esac
+valid_subnet() {
+ local base bits
+ case "$1" in */*) base=${1%/*}; bits=${1##*/};; *) base=$1; bits=32;; esac
  valid_ip "$base" || return 1
  case "$bits" in ''|*[!0-9]*) return 1;; esac
  [ "${#bits}" -le 2 ] && [ "$bits" -le 32 ] || return 1
+ return 0
+}
+valid_iface() {
+ case "$1" in ''|*[!a-zA-Z0-9_.:-]*) return 1;; esac
+ [ -e "/sys/class/net/$1" ]
+}
+validate() {
+ valid_ip "$target" || return 1
+ valid_iface "$iface" || return 1
+ valid_subnet "$subnet" || return 1
  case "$target" in 0.*|127.*|224.*|225.*|226.*|227.*|228.*|229.*|23[0-9].*|24[0-9].*|25[0-5].*|255.255.255.255) return 1;; esac
- [ -e "/sys/class/net/$iface" ] || return 1
+ if [ -n "$uiface" ] || [ -n "$usubnet" ]; then
+  [ -n "$uiface" ] && [ -n "$usubnet" ] || return 1
+  valid_iface "$uiface" || return 1
+  valid_subnet "$usubnet" || return 1
+ fi
+ return 0
+}
+fw_rule_exists() { uci -q get firewall.sidestore_reflect >/dev/null 2>&1; }
+fw_reload() { command -v fw4 >/dev/null 2>&1 && fw4 reload >/dev/null 2>&1; }
+ensure_fw_rule() {
+ fw_rule_exists && return 0
+ uci show firewall 2>/dev/null | grep -q "\.name='wan'" || { log '未找到 wan 防火墙区域，跳过上游放行规则'; return 0; }
+ local sec
+ sec=$(uci add firewall rule 2>/dev/null) || return 1
+ [ -n "$sec" ] || return 1
+ uci rename "firewall.$sec=sidestore_reflect" || return 1
+ uci set firewall.sidestore_reflect.name='sidestore-reflect-upstream'
+ uci set firewall.sidestore_reflect.src='wan'
+ uci set firewall.sidestore_reflect.dest='*'
+ uci set firewall.sidestore_reflect.family='ipv4'
+ uci set firewall.sidestore_reflect.proto='tcp udp'
+ uci set firewall.sidestore_reflect.src_ip="$target"
+ uci set firewall.sidestore_reflect.dest_ip="$usubnet"
+ uci set firewall.sidestore_reflect.target='ACCEPT'
+ uci commit firewall || return 1
+ fw_reload
+ log '已添加上游放行规则'
+ return 0
+}
+remove_fw_rule() {
+ fw_rule_exists || return 0
+ uci delete firewall.sidestore_reflect
+ uci commit firewall
+ fw_reload
+ log '已移除上游放行规则'
+ return 0
 }
 start() {
  load_settings
@@ -49,9 +96,15 @@ table ip $TABLE {
 EOF
  if [ "$access_log" = 1 ]; then
   printf '  iifname "%s" ip saddr %s ip daddr %s limit rate 5/second burst 10 packets log prefix "lan-loopback: "\n' "$iface" "$subnet" "$target" >> "$rules"
+  if [ -n "$uiface" ]; then
+   printf '  iifname "%s" ip saddr %s ip daddr %s limit rate 5/second burst 10 packets log prefix "lan-loopback: "\n' "$uiface" "$usubnet" "$target" >> "$rules"
+  fi
+ fi
+ printf '  iifname "%s" ip saddr %s ip daddr %s counter ip daddr set ip saddr ip saddr set %s notrack\n' "$iface" "$subnet" "$target" "$target" >> "$rules"
+ if [ -n "$uiface" ]; then
+  printf '  iifname "%s" ip saddr %s ip daddr %s counter ip daddr set ip saddr ip saddr set %s notrack\n' "$uiface" "$usubnet" "$target" "$target" >> "$rules"
  fi
  cat >> "$rules" <<EOF
-  iifname "$iface" ip saddr $subnet ip daddr $target counter ip daddr set ip saddr ip saddr set $target notrack
  }
 }
 EOF
@@ -59,6 +112,7 @@ EOF
  local rc=$?
  rm -f "$rules"
  if [ "$rc" = 0 ]; then
+  if [ -n "$uiface" ]; then ensure_fw_rule; else remove_fw_rule; fi
   log '回环规则已加载'
  else
   log '规则加载失败；若启用了访问日志，请关闭后重试，内核可能不支持 nft log'
@@ -79,6 +133,8 @@ status() {
  echo "iface=$iface"
  echo "src=$subnet"
  echo "dst=$target"
+ echo "uiface=$uiface"
+ echo "usrc=$usubnet"
  nft list table ip "$TABLE" 2>/dev/null | sed -n '/counter/p'
  echo 'compat=使用现有防火墙策略；未改动 OpenClash 集合'
 }
