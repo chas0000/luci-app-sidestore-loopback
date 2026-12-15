@@ -1,0 +1,87 @@
+#!/bin/sh /etc/rc.common
+START=99
+STOP=10
+TABLE=sidestore_lan
+log() { logger -t sidestore-loopback "$*"; }
+cleanup() {
+ if nft list table ip "$TABLE" >/dev/null 2>&1; then
+  nft delete table ip "$TABLE" || { log '清理规则失败'; return 1; }
+ fi
+ return 0
+}
+load_settings() {
+ config_load sidestore-loopback
+ config_get_bool enabled settings enabled 0
+ config_get_bool access_log settings access_log 0
+ config_get target settings target_ip 10.7.0.1
+ config_get iface settings lan_iface br-lan
+ config_get subnet settings lan_cidr 192.168.100.0/24
+}
+valid_ip() {
+ [ -n "$1" ] || return 1
+ case "$1" in *[!0-9.]*) return 1;; esac
+ echo "$1" | awk -F. 'NF!=4 {exit 1} {for(i=1;i<=4;i++) if($i!~/^[0-9]+$/ || length($i)>3 || $i+0>255) exit 1}'
+}
+validate() {
+ valid_ip "$target" || return 1
+ case "$iface" in ''|*[!a-zA-Z0-9_.:-]*) return 1;; esac
+ case "$subnet" in */*) base=${subnet%/*}; bits=${subnet##*/};; *) base=$subnet; bits=32;; esac
+ valid_ip "$base" || return 1
+ case "$bits" in ''|*[!0-9]*) return 1;; esac
+ [ "${#bits}" -le 2 ] && [ "$bits" -le 32 ] || return 1
+ case "$target" in 0.*|127.*|224.*|225.*|226.*|227.*|228.*|229.*|23[0-9].*|24[0-9].*|25[0-5].*|255.255.255.255) return 1;; esac
+ [ -e "/sys/class/net/$iface" ] || return 1
+}
+start() {
+ load_settings
+ if [ "$enabled" != 1 ]; then stop; return $?; fi
+ validate || { log '配置无效或接口不存在'; return 1; }
+ local rules
+ rules=$(mktemp /tmp/sidestore-loopback.XXXXXX) || return 1
+ # The entire replacement is one nft transaction. Existing rules survive a failed transaction.
+ if nft list table ip "$TABLE" >/dev/null 2>&1; then
+  echo "delete table ip $TABLE" > "$rules"
+ fi
+ cat >> "$rules" <<EOF
+table ip $TABLE {
+ chain reflect {
+  type filter hook prerouting priority -350; policy accept;
+EOF
+ if [ "$access_log" = 1 ]; then
+  printf '  iifname "%s" ip saddr %s ip daddr %s limit rate 5/second burst 10 packets log prefix "lan-loopback: "\n' "$iface" "$subnet" "$target" >> "$rules"
+ fi
+ cat >> "$rules" <<EOF
+  iifname "$iface" ip saddr $subnet ip daddr $target counter ip daddr set ip saddr ip saddr set $target notrack
+ }
+}
+EOF
+ nft -c -f "$rules" && nft -f "$rules"
+ local rc=$?
+ rm -f "$rules"
+ if [ "$rc" = 0 ]; then
+  log '回环规则已加载'
+ else
+  log '规则加载失败；若启用了访问日志，请关闭后重试，内核可能不支持 nft log'
+ fi
+ return "$rc"
+}
+stop() { cleanup || return 1; log '回环规则已移除'; }
+restart() { start; }
+reload() { start; }
+status() {
+ load_settings
+ if nft list table ip "$TABLE" >/dev/null 2>&1; then
+  echo state=running
+ else
+  echo state=stopped
+ fi
+ echo "enabled=$enabled"
+ echo "iface=$iface"
+ echo "src=$subnet"
+ echo "dst=$target"
+ nft list table ip "$TABLE" 2>/dev/null | sed -n '/counter/p'
+ echo 'compat=使用现有防火墙策略；未改动 OpenClash 集合'
+}
+logs() { logread 2>/dev/null | grep -E 'sidestore-loopback|lan-loopback:' | tail -n 150; }
+extra_command status 'Show loopback status'
+extra_command logs 'Show loopback logs' 

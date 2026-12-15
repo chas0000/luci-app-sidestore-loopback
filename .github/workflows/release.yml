@@ -1,0 +1,64 @@
+name: Build OpenWrt 25.12 APK
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rsync gawk libncurses-dev zstd
+
+      - name: Download OpenWrt 25.12 SDK
+        run: |
+          curl -fsSL -o sdk.tar.zst \
+            https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+          tar --zstd -xf sdk.tar.zst
+          echo "SDK_DIR=$(ls -d openwrt-sdk-*)" >> "$GITHUB_ENV"
+
+      - name: Build package
+        run: |
+          mkdir -p "$SDK_DIR/package/luci-app-sidestore-loopback"
+          cp -a files Makefile "$SDK_DIR/package/luci-app-sidestore-loopback/"
+          cd "$SDK_DIR"
+          make defconfig >/dev/null
+          sed -i \
+            -e 's/^CONFIG_PACKAGE_luci-app-sidestore-loopback=.*/CONFIG_PACKAGE_luci-app-sidestore-loopback=y/' \
+            -e 's/^# CONFIG_PACKAGE_luci-app-sidestore-loopback is not set/CONFIG_PACKAGE_luci-app-sidestore-loopback=y/' \
+            .config
+          make package/luci-app-sidestore-loopback/compile V=s
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp bin/packages/*/base/luci-app-sidestore-loopback-*.apk "$GITHUB_WORKSPACE/out/"
+          cd "$GITHUB_WORKSPACE/out"
+          sha256sum *.apk > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luci-app-sidestore-loopback-apk
+          path: out/*
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(sed -n 's/^PKG_VERSION:=//p' Makefile)
+          RELEASE=$(sed -n 's/^PKG_RELEASE:=//p' Makefile)
+          TAG="v${VERSION}-r${RELEASE}"
+          NOTES="OpenWrt 25.12 (apk) build. Install: apk add --allow-untrusted luci-app-sidestore-loopback-${VERSION}-r${RELEASE}.apk"
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" out/*.apk out/SHA256SUMS --target "$GITHUB_SHA" \
+            --title "luci-app-sidestore-loopback ${VERSION}-r${RELEASE} (OpenWrt 25.12 apk)" \
+            --notes "$NOTES"

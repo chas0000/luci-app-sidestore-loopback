@@ -1,0 +1,51 @@
+{
+  "luci-app-sidestore-loopback": {
+    "description": "SideStore loopback settings",
+    "read": {
+      "uci": [
+        "sidestore-loopback"
+      ],
+      "file": {
+        "/etc/init.d/sidestore-loopback status": [
+          "exec"
+        ],
+        "/etc/init.d/sidestore-loopback logs": [
+          "exec"
+        ]
+      },
+      "ubus": {
+        "file": [
+          "exec"
+        ],
+        "uci": [
+          "get",
+          "state"
+        ]
+      }
+    },
+    "write": {
+      "uci": [
+        "sidestore-loopback"
+      ],
+      "file": {
+        "/etc/init.d/sidestore-loopback restart": [
+          "exec"
+        ]
+      },
+      "ubus": {
+        "file": [
+          "exec"
+        ],
+        "uci": [
+          "set",
+          "add",
+          "delete",
+          "commit",
+          "apply",
+          "confirm",
+          "rollback"
+        ]
+      }
+    }
+  }
+}
